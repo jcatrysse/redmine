@@ -197,6 +197,14 @@ class TimelogControllerTest < Redmine::ControllerTest
     assert_response :success
     assert_select 'a[href=?]', 'invalid', {:text => 'Cancel', :count => 0}
     assert_select 'a[href=?]', '/projects/ecookbook/time_entries', {:text => 'Cancel'}
+
+    get :edit, :params => {:id => 2, :project_id => nil, :back_url => '/\\example.com/'}
+    assert_response :success
+    assert_select 'a[href=?]', '/projects/ecookbook/time_entries', {:text => 'Cancel'}
+
+    get :edit, :params => {:id => 2, :project_id => nil, :back_url => ['/valid']}
+    assert_response :success
+    assert_select 'a[href=?]', '/projects/ecookbook/time_entries', {:text => 'Cancel'}
   end
 
   def test_get_edit_with_back_url_as_array_should_not_fail
@@ -667,13 +675,29 @@ class TimelogControllerTest < Redmine::ControllerTest
     put :update, :params => {
       :id => entry.id,
       :time_entry => {
-        :project_id => '2'
+        :project_id => '3'
       }
     }
     assert_response :found
     entry.reload
 
-    assert_equal 2, entry.project_id
+    assert_equal 3, entry.project_id
+  end
+
+  def test_update_should_not_allow_to_change_project_without_log_time_permission
+    entry = TimeEntry.generate!(:project_id => 1, :user_id => 2)
+    Project.find(3).disable_module!(:time_tracking)
+
+    @request.session[:user_id] = 2
+    put :update, :params => {
+      :id => entry.id,
+      :time_entry => {
+        :project_id => '3'
+      }
+    }
+    assert_response :success
+    assert_select_error /Project is invalid/
+    assert_equal 1, entry.reload.project_id
   end
 
   def test_update_should_fail_with_issue_from_another_project
@@ -1262,7 +1286,7 @@ class TimelogControllerTest < Redmine::ControllerTest
     assert_equal [entry.id.to_s], css_select('input[name="ids[]"]').map {|e| e.attr(:value)}
   end
 
-  def text_index_with_issue_subject_filter
+  def test_index_with_issue_subject_filter
     get(
       :index,
       :params => {
@@ -1272,7 +1296,7 @@ class TimelogControllerTest < Redmine::ControllerTest
       }
     )
     assert_response :success
-    assert_equal [3], css_select('input[name="ids[]"]').map {|e| e.attr(:value)}
+    assert_equal ['3'], css_select('input[name="ids[]"]').map {|e| e.attr(:value)}
   end
 
   def test_index_with_project_status_filter

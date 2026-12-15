@@ -284,6 +284,7 @@ class Issue < ApplicationRecord
   alias :base_reload :reload
   def reload(*)
     @workflow_rule_by_attribute = nil
+    @invalid_tracker_id = nil
     @assignable_versions = nil
     @relations = nil
     @spent_hours = nil
@@ -384,6 +385,7 @@ class Issue < ApplicationRecord
   end
 
   def tracker_id=(tracker_id)
+    @invalid_tracker_id = nil
     if tracker_id.to_s != self.tracker_id.to_s
       self.tracker = (tracker_id.present? ? Tracker.find_by_id(tracker_id) : nil)
     end
@@ -396,6 +398,7 @@ class Issue < ApplicationRecord
   # * or if the status was not part of the new tracker statuses
   # * or the status was nil
   def tracker=(tracker)
+    @invalid_tracker_id = nil
     tracker_was = self.tracker
     association(:tracker).writer(tracker)
     if tracker != tracker_was
@@ -598,9 +601,16 @@ class Issue < ApplicationRecord
       end
     end
 
-    if (t = attrs.delete('tracker_id')) && safe_attribute?('tracker_id')
+    invalid_tracker_id = nil
+    if (t = attrs.delete('tracker_id')) && safe_attribute?('tracker_id', user)
       if allowed_target_trackers(user).where(:id => t.to_i).exists?
         self.tracker_id = t
+      elsif t.present? && t.to_s != tracker_id.to_s
+        # Remember the rejected tracker so that the validation can report it
+        # instead of silently using another tracker
+        invalid_tracker_id = t
+      else
+        @invalid_tracker_id = nil
       end
     end
     if project && tracker.nil?
@@ -615,6 +625,7 @@ class Issue < ApplicationRecord
       end
       self.tracker ||= allowed_trackers.first
     end
+    @invalid_tracker_id = invalid_tracker_id if invalid_tracker_id
 
     statuses_allowed = new_statuses_allowed_to(user)
     if (s = attrs.delete('status_id')) && safe_attribute?('status_id')
@@ -625,13 +636,15 @@ class Issue < ApplicationRecord
     if new_record? && !statuses_allowed.include?(status)
       self.status = statuses_allowed.first || default_status
     end
-    # Use the selected tracker's private default when the form has no explicit value.
+    @is_private_specified = true if attrs.key?('is_private')
+    # Use the selected tracker's private default when no value has been specified.
     if new_record? && tracker&.private_by_default? &&
-         !attrs.key?('is_private') && safe_attribute?('is_private', user)
+         !@is_private_specified && safe_attribute?('is_private', user)
       attrs['is_private'] = '1'
     end
-    if (u = attrs.delete('assigned_to_id')) && safe_attribute?('assigned_to_id')
-      self.assigned_to_id = u
+    if attrs.key?('assigned_to_id')
+      assigned_to_id = attrs.delete('assigned_to_id')
+      self.assigned_to_id = assigned_to_id if safe_attribute?('assigned_to_id')
     end
     attrs = delete_unsafe_attributes(attrs, user)
     return if attrs.empty?
@@ -796,7 +809,9 @@ class Issue < ApplicationRecord
     end
 
     # Checks that the issue can not be added/moved to a disabled tracker
-    if project && (tracker_id_changed? || project_id_changed?)
+    if project && @invalid_tracker_id.present?
+      errors.add :tracker_id, :inclusion
+    elsif project && (tracker_id_changed? || project_id_changed?)
       if tracker && !project.trackers.include?(tracker)
         errors.add :tracker_id, :inclusion
       end
@@ -1269,6 +1284,25 @@ class Issue < ApplicationRecord
     end
   end
 
+  # Preloads visible total estimated hours for a collection of issues
+  def self.load_visible_total_estimated_hours(issues, user=User.current)
+    parents = issues.reject(&:leaf?)
+    return if parents.empty?
+
+    parents.each_slice(1000) do |slice|
+      hours_by_issue_id =
+        Issue.visible(user).
+          joins("JOIN #{Issue.table_name} parent ON parent.root_id = #{Issue.table_name}.root_id" \
+                " AND parent.lft <= #{Issue.table_name}.lft AND parent.rgt >= #{Issue.table_name}.rgt").
+          where("parent.id IN (?)", slice.map(&:id)).
+          group("parent.id").
+          sum(:estimated_hours)
+      slice.each do |issue|
+        issue.instance_variable_set :@total_estimated_hours, (hours_by_issue_id[issue.id] || 0.0)
+      end
+    end
+  end
+
   # Preloads visible relations for a collection of issues
   def self.load_visible_relations(issues, user=User.current)
     if issues.any?
@@ -1706,7 +1740,7 @@ class Issue < ApplicationRecord
     if project
       scope = project.trackers.sorted
       unless user.admin?
-        roles = user.roles_for_project(project).select {|r| r.has_permission?(:add_issues)}
+        roles = user.roles_for_project(project).select {|r| r.allowed_to?(:add_issues, user.oauth_scope)}
         unless roles.any? {|r| r.permissions_all_trackers?(:add_issues)}
           tracker_ids = roles.map {|r| r.permissions_tracker_ids(:add_issues)}.flatten.uniq
           if current_tracker
@@ -1732,7 +1766,7 @@ class Issue < ApplicationRecord
     if user.admin?
       true
     else
-      roles = user.roles_for_project(project).select {|r| r.has_permission?(permission)}
+      roles = user.roles_for_project(project).select {|r| r.allowed_to?(permission, user.oauth_scope)}
       roles.any? do |r|
         r.permissions_all_trackers?(permission) ||
           r.permissions_tracker_ids?(permission, tracker_id)
@@ -2098,12 +2132,23 @@ class Issue < ApplicationRecord
   end
 
   def add_auto_watcher
-    if author&.active? &&
-        author.allowed_to?(:add_issue_watchers, project) &&
+    if author.is_a?(User) &&
         author.pref.auto_watch_on?('issue_created') &&
-        self.watcher_user_ids.exclude?(author.id)
+        auto_watcher?(author)
       self.set_watcher(author, true)
     end
+
+    if assigned_to.is_a?(User) &&
+        assigned_to.pref.auto_watch_on?('issue_assigned_to_me') &&
+        auto_watcher?(assigned_to)
+      self.set_watcher(assigned_to, true)
+    end
+  end
+
+  def auto_watcher?(user)
+    user.active? &&
+      valid_watcher?(user) &&
+      !watched_by?(user)
   end
 
   def send_notification

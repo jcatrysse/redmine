@@ -1091,6 +1091,12 @@ class ProjectTest < ActiveSupport::TestCase
     end
   end
 
+  def test_allowed_to_condition_should_not_query_members_for_user_without_memberships
+    condition = Project.allowed_to_condition(User.anonymous, :view_issues)
+
+    assert_not_includes condition, Member.table_name
+  end
+
   def test_safe_attributes_should_include_only_custom_fields_visible_to_user
     cf1 = ProjectCustomField.create!(:name => 'Visible field',
                                    :field_format => 'string',
@@ -1173,6 +1179,25 @@ class ProjectTest < ActiveSupport::TestCase
 
     project = Project.new(:parent => parent)
     assert project.safe_attribute?('inherit_members', User.find(1)) # Admin
+  end
+
+  def test_safe_attributes_for_new_record_should_respect_oauth_scope
+    user = User.find(2)
+    {
+      'is_public' => :select_project_publicity,
+      'enabled_module_names' => :select_project_modules,
+      'inherit_members' => :manage_members
+    }.each do |attribute, permission|
+      with_settings :new_project_user_role_id => '1' do
+        assert Role.find(1).has_permission?(permission)
+
+        user.oauth_scope = [:add_project]
+        assert_not Project.new.safe_attribute?(attribute, user)
+
+        user.oauth_scope = [:add_project, permission]
+        assert Project.new.safe_attribute?(attribute, user)
+      end
+    end
   end
 
   def test_safe_attributes_inherit_members_for_existing_record

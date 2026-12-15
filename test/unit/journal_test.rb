@@ -151,6 +151,23 @@ class JournalTest < ActiveSupport::TestCase
     assert issue.watched_by?(user)
   end
 
+  def test_create_should_add_watcher_without_add_issue_watchers_permission
+    Role.find(1).remove_permission!(:add_issue_watchers)
+    user = User.find(2)
+    user.pref.auto_watch_on = ['issue_contributed_to']
+    user.pref.save!
+
+    issue = Issue.find(1)
+    issue.set_watcher(user, false)
+
+    journal = Journal.new(:journalized => issue, :notes => 'notes', :user => user)
+
+    assert_difference 'Watcher.count', 1 do
+      assert_equal true, journal.save
+    end
+    assert issue.watched_by?(user)
+  end
+
   def test_create_should_not_add_watcher
     user = User.first
     user.pref.auto_watch_on=[]
@@ -175,6 +192,19 @@ class JournalTest < ActiveSupport::TestCase
       assert journal.valid?
       assert journal.journalized.valid?
     end
+  end
+
+  def test_visible_should_check_permission_to_view_private_notes
+    Role.find(2).remove_permission!(:view_private_notes)
+    journal = Journal.create!(:journalized => Issue.find(1), :user => User.find(2),
+                              :notes => 'Private', :private_notes => true)
+
+    assert_not journal.visible?(User.find(3))
+    assert journal.visible?(User.find(2))
+    assert journal.visible?(User.find(1))
+
+    Role.find(2).add_permission!(:view_private_notes)
+    assert journal.visible?(User.find(3).reload)
   end
 
   def test_visible_scope_for_anonymous

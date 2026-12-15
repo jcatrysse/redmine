@@ -2,14 +2,14 @@ source 'https://rubygems.org'
 
 ruby '>= 3.2.0', '< 4.1.0'
 
-gem 'rails', '8.1.4'
+gem 'rails', '8.1.4.1'
 gem 'rouge', '~> 5.0'
 gem 'mini_mime', '~> 1.1.0'
 gem "actionpack-xml_parser"
 gem 'roadie-rails', '~> 3.4.0'
 gem 'marcel'
 gem 'mail', '~> 2.9.0'
-gem 'nokogiri', '~> 1.19.1'
+gem 'nokogiri', '~> 1.19.7'
 gem 'i18n', '~> 1.15.2'
 gem 'rbpdf', '~> 1.21.4'
 gem 'addressable'
@@ -80,7 +80,7 @@ if File.exist?(database_file)
       when /postgresql/
         gem 'pg', '~> 1.6.2'
       when /sqlite3/
-        gem 'sqlite3', '~> 2.9.4'
+        gem 'sqlite3', '~> 2.10.2'
       when /sqlserver/
         gem 'tiny_tds', '~> 3.4'
         gem 'activerecord-sqlserver-adapter', '~> 8.1.2'
@@ -97,6 +97,7 @@ end
 
 group :development, :test do
   gem 'debug'
+  gem 'fiddle', platforms: [:mingw, :x64_mingw, :mswin]
 end
 
 group :development do

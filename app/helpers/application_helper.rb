@@ -969,14 +969,24 @@ module ApplicationHelper
 
     @parsed_headings = []
     @heading_anchors = {}
-    @current_section = 0 if options[:edit_section_links]
-
-    text = parse_non_pre_blocks(text, obj, macros, options) do |txt|
-      [:parse_wiki_links, :parse_redmine_links].each do |method_name|
-        send method_name, txt, project, obj, attr, only_path, options
-      end
+    if options[:edit_section_links]
+      @current_section = 0
+      # Output of macros whose headings are not sections of the page (eg. include)
+      # is hidden while parsing sections so that it does not get edit links
+      hidden_macros = @hidden_macros = {}
     end
-    parse_sections(text, project, obj, attr, only_path, options)
+
+    begin
+      text = parse_non_pre_blocks(text, obj, macros, options) do |txt|
+        [:parse_wiki_links, :parse_redmine_links].each do |method_name|
+          send method_name, txt, project, obj, attr, only_path, options
+        end
+      end
+      parse_sections(text, project, obj, attr, only_path, options)
+    ensure
+      @hidden_macros = nil if hidden_macros
+    end
+    text = restore_hidden_macros(text, hidden_macros) if hidden_macros
     parse_headings(text, project, obj, attr, only_path, options)
 
     if @parsed_headings.any?
@@ -1411,7 +1421,10 @@ module ApplicationHelper
 
     text.gsub!(HEADING_RE) do
       level, attrs, content = $2.to_i, $3, $4
-      item = strip_tags(content).strip
+      # Remove HTML tags using the same sanitizer as strip_tags, without escaping quotes.
+      # Keep quotes literal so sanitize_anchor_name removes them rather than leaving
+      # parts of HTML entities in the anchor (e.g. &#39; becoming 39).
+      item = self.class.full_sanitizer.sanitize(content).strip
       anchor = sanitize_anchor_name(item)
       # used for single-file wiki export
       if options[:wiki_links] == :anchor && (obj.is_a?(WikiContent) ||
@@ -1423,9 +1436,10 @@ module ApplicationHelper
       if idx > 1
         anchor = "#{anchor}-#{idx}"
       end
-      @parsed_headings << [level, anchor, item]
-      "<a name=\"#{anchor}\"></a>\n<h#{level} #{attrs}>#{content}" \
-        "<a href=\"##{anchor}\" class=\"wiki-anchor\">&para;</a></h#{level}>"
+      @parsed_headings << [level, anchor, ERB::Util.html_escape_once(item)]
+      escaped_anchor = ERB::Util.html_escape(anchor)
+      "<a name=\"#{escaped_anchor}\"></a>\n<h#{level} #{attrs}>#{content}" \
+        "<a href=\"##{escaped_anchor}\" class=\"wiki-anchor\">&para;</a></h#{level}>"
     end
   end
 
@@ -1477,15 +1491,25 @@ module ApplicationHelper
     macros
   end
 
+  HTML_TAG_RE = /<[^>"']*(?:(?:"[^"]*"|'[^']*')[^>"']*)*>/ unless const_defined?(:HTML_TAG_RE)
+
   # Executes and replaces macros in text
   def inject_macros(text, obj, macros, execute=true, options={})
+    if execute
+      # Macros in HTML tags (eg. in the title of a link) are not executed
+      # because their output would be inserted into attribute values
+      text.gsub!(HTML_TAG_RE) do |tag|
+        inject_macros(tag, obj, macros, false)
+        tag
+      end
+    end
     text.gsub!(MACRO_SUB_RE) do
       all, index = $1, $2.to_i
       orig = macros.delete(index)
       if execute && orig && orig =~ MACROS_RE
         esc, all, macro, args, block = $2, $3, $4.downcase, $6.to_s, $7.try(:strip)
         if esc.nil?
-          h(exec_macro(macro, obj, args, block, options) || all)
+          hide_macro_output(macro) {h(exec_macro(macro, obj, args, block, options) || all)}
         else
           h(all)
         end
@@ -1495,6 +1519,32 @@ module ApplicationHelper
         h(all)
       end
     end
+  end
+
+  HIDDEN_MACRO_RE = /\0\h+\0/ unless const_defined?(:HIDDEN_MACRO_RE)
+
+  # Replaces the output of a macro with a placeholder while sections are parsed,
+  # unless the headings it contains are sections of the page (eg. collapse)
+  def hide_macro_output(macro)
+    hidden_macros = @hidden_macros
+    if hidden_macros.nil? || Redmine::WikiFormatting::Macros.available_macros.dig(macro.to_sym, :sections)
+      return yield
+    end
+
+    # The whole output is hidden, macros nested in this one don't need to be
+    @hidden_macros = nil
+    # A random placeholder cannot be written in the text to get the output
+    # of a hidden macro restored elsewhere
+    placeholder = "\0#{Redmine::Utils.random_hex(16)}\0"
+    hidden_macros[placeholder] = yield.to_str
+    placeholder
+  ensure
+    @hidden_macros = hidden_macros
+  end
+
+  # Puts back the output of the macros hidden by hide_macro_output
+  def restore_hidden_macros(text, outputs)
+    text.gsub(HIDDEN_MACRO_RE) {|placeholder| outputs[placeholder] || placeholder}
   end
 
   TOC_RE = /<p>\{\{((<|&lt;)|(>|&gt;))?toc\}\}<\/p>/i unless const_defined?(:TOC_RE)
@@ -1523,7 +1573,7 @@ module ApplicationHelper
           elsif started
             out << '</li><li>'
           end
-          out << "<a href=\"##{anchor}\">#{item}</a>"
+          out << "<a href=\"##{ERB::Util.html_escape(anchor)}\">#{item}</a>"
           current = level
           started = true
         end

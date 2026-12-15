@@ -2286,10 +2286,10 @@ class IssuesControllerTest < Redmine::ControllerTest
     assert_response :success
     assert_select 'div.attachments' do
       assert_select 'a.icon-attachment[href=?]', '/attachments/1' do
-        assert_select "svg.icon-svg use:match('href', ?)", /assets\/icons-\w+.svg#icon--text-plain/
+        assert_select "svg.icon-svg use:match('href', ?)", %r{assets/icons-[0-9a-f]+.svg#icon--text-plain}
       end
       assert_select 'a.icon-attachment[href=?]', '/attachments/6' do
-        assert_select "svg.icon-svg use:match('href', ?)", /assets\/icons-\w+.svg#icon--application-zip/
+        assert_select "svg.icon-svg use:match('href', ?)", %r{assets/icons-[0-9a-f]+.svg#icon--application-zip}
       end
     end
   end
@@ -4873,12 +4873,12 @@ class IssuesControllerTest < Redmine::ControllerTest
     assert_equal '', issue.custom_field_value(cf2)
   end
 
-  def test_create_should_ignore_unallowed_trackers
+  def test_create_should_reject_unallowed_trackers
     role = Role.find(1)
     role.set_permission_trackers :add_issues, [3]
     role.save!
     @request.session[:user_id] = 2
-    issue = new_record(Issue) do
+    assert_no_difference 'Issue.count' do
       post(
         :create,
         :params => {
@@ -4890,9 +4890,9 @@ class IssuesControllerTest < Redmine::ControllerTest
           }
         }
       )
-      assert_response :found
     end
-    assert_equal 3, issue.tracker_id
+    assert_response :success
+    assert_select_error /Tracker is not included in the list/
   end
 
   def test_post_create_with_watchers
@@ -6421,7 +6421,7 @@ class IssuesControllerTest < Redmine::ControllerTest
     assert_response :success
     reason = l(:notice_issue_not_closable_by_blocking_issue)
     assert_select 'span.icon-warning[title=?]', reason do
-      assert_select "svg.icon-svg use:match('href', ?)", /assets\/icons-\w+.svg#icon--warning/
+      assert_select "svg.icon-svg use:match('href', ?)", %r{assets/icons-[0-9a-f]+.svg#icon--warning}
       assert_select 'span.icon-label', test: reason
     end
   end

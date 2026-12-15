@@ -210,15 +210,21 @@ class Project < ApplicationRecord
       base_statement
     else
       statement_by_role = {}
+      oauth_scope = user.oauth_scope
       unless options[:member]
         role = user.builtin_role
-        if role.allowed_to?(permission)
-          s = "#{Project.table_name}.is_public = #{connection.quoted_true}"
-          if user.id
+        if role.allowed_to?(permission, oauth_scope)
+          public_project_condition = "#{Project.table_name}.is_public = #{connection.quoted_true}"
+          # The subquery is not needed when project_ids_by_role is empty: the
+          # user and the builtin group have no memberships, so it would return
+          # nothing
+          if user.id.nil? || user.project_ids_by_role.empty?
+            s = public_project_condition
+          else
             group = role.anonymous? ? Group.anonymous : Group.non_member
             principal_ids = [user.id, group.id].compact
             s =
-              "(#{s} AND #{Project.table_name}.id NOT IN " \
+              "(#{public_project_condition} AND #{Project.table_name}.id NOT IN " \
                 "(SELECT project_id FROM #{Member.table_name} " \
                 "WHERE user_id IN (#{principal_ids.join(',')})))"
           end
@@ -226,7 +232,7 @@ class Project < ApplicationRecord
         end
       end
       user.project_ids_by_role.each do |role, project_ids|
-        if role.allowed_to?(permission) && project_ids.any?
+        if role.allowed_to?(permission, oauth_scope) && project_ids.any?
           statement_by_role[role] = "#{Project.table_name}.id IN (#{project_ids.join(',')})"
         end
       end
@@ -863,7 +869,7 @@ class Project < ApplicationRecord
           if user.admin?
             true
           else
-            default_member_role&.has_permission?(:select_project_publicity)
+            default_member_role&.allowed_to?(:select_project_publicity, user.oauth_scope)
           end
         else
           user.allowed_to?(:select_project_publicity, project)
@@ -879,7 +885,7 @@ class Project < ApplicationRecord
           if user.admin?
             true
           else
-            default_member_role&.has_permission?(:select_project_modules)
+            default_member_role&.allowed_to?(:select_project_modules, user.oauth_scope)
           end
         else
           user.allowed_to?(:select_project_modules, project)
@@ -897,7 +903,7 @@ class Project < ApplicationRecord
           if user.admin?
             true
           else
-            default_member_role&.has_permission?(:manage_members)
+            default_member_role&.allowed_to?(:manage_members, user.oauth_scope)
           end
         else
           user.allowed_to?(:manage_members, project)

@@ -162,8 +162,9 @@ class Journal < ApplicationRecord
     end
   end
 
-  def visible?(*)
-    journalized.visible?(*)
+  def visible?(user=User.current, ...)
+    journalized.visible?(user, ...) &&
+      (!private_notes? || user_id == user.id || user.allowed_to?(:view_private_notes, project))
   end
 
   def attachments_visible?
@@ -370,7 +371,6 @@ class Journal < ApplicationRecord
 
   def valid_watcher?(user)
     user.active? &&
-      user.allowed_to?(:add_issue_watchers, journalized.project) &&
       journalized.valid_watcher?(user) &&
       !journalized.watched_by?(user)
   end
