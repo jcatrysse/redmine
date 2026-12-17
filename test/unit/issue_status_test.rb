@@ -91,6 +91,19 @@ class IssueStatusTest < ActiveSupport::TestCase
     assert_equal [2, 3, 4, 5], status.find_new_statuses_allowed_to([role], tracker, true, true).map(&:id)
   end
 
+  def test_new_statuses_allowed_should_be_restricted_to_given_workflow_rules
+    WorkflowTransition.delete_all
+    WorkflowTransition.create!(:role_id => 1, :tracker_id => 1, :old_status_id => 1, :new_status_id => 2)
+    WorkflowTransition.create!(:role_id => 1, :tracker_id => 1, :old_status_id => 1, :new_status_id => 3)
+    status = IssueStatus.find(1)
+    role = Role.find(1)
+    tracker = Tracker.find(1)
+
+    assert_equal [2, 3], IssueStatus.new_statuses_allowed(status, [role], tracker).map(&:id)
+    rules = WorkflowRule.where.not(:new_status_id => 3)
+    assert_equal [2], IssueStatus.new_statuses_allowed(status, [role], tracker, false, false, rules).map(&:id)
+  end
+
   def test_update_done_ratios_with_issue_done_ratio_set_to_issue_field_should_change_nothing
     IssueStatus.find(1).update_attribute(:default_done_ratio, 50)
 

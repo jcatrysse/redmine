@@ -406,7 +406,7 @@ class Issue < ApplicationRecord
     if tracker != tracker_was
       if status == tracker_was.try(:default_status)
         self.status = nil
-      elsif status && tracker && !tracker.issue_status_ids.include?(status.id)
+      elsif status && tracker && !tracker.issue_status_ids(applicable_workflow_rules).include?(status.id)
         self.status = nil
       end
       reassign_custom_field_values
@@ -729,7 +729,7 @@ class Issue < ApplicationRecord
 
     result = {}
     workflow_permissions =
-      WorkflowPermission.where(
+      WorkflowPermission.merge(applicable_workflow_rules).where(
         :tracker_id => tracker_id, :old_status_id => status_id,
         :role_id => roles.map(&:id)
       ).to_a
@@ -1107,6 +1107,13 @@ class Issue < ApplicationRecord
     tracker.try(:default_status)
   end
 
+  # Returns the workflow rules that apply to the issue. Plugins can override it
+  # to restrict them: the relation is merged into the workflow queries of the
+  # issue before their own conditions, so it can narrow them but not widen them.
+  def applicable_workflow_rules
+    WorkflowRule.all
+  end
+
   # Returns an array of statuses that user is able to apply
   def new_statuses_allowed_to(user=User.current, include_default=false)
     initial_status = nil
@@ -1115,7 +1122,7 @@ class Issue < ApplicationRecord
     elsif tracker_id_changed?
       if Tracker.where(:id => tracker_id_was, :default_status_id => status_id_was).any?
         initial_status = default_status
-      elsif tracker.issue_status_ids.include?(status_id_was)
+      elsif tracker.issue_status_ids(applicable_workflow_rules).include?(status_id_was)
         initial_status = IssueStatus.find_by_id(status_id_was)
       else
         initial_status = default_status
@@ -1134,7 +1141,8 @@ class Issue < ApplicationRecord
       roles_for_workflow(user),
       tracker,
       author == user,
-      assignee_transitions_allowed
+      assignee_transitions_allowed,
+      applicable_workflow_rules
     )
     statuses << initial_status unless statuses.empty?
     statuses << default_status if include_default || (new_record? && statuses.empty?)

@@ -105,6 +105,16 @@ class TrackerTest < ActiveSupport::TestCase
     assert_equal [], Tracker.new.issue_statuses
   end
 
+  def test_issue_status_ids_should_be_restricted_to_given_workflow_rules
+    WorkflowTransition.delete_all
+    WorkflowTransition.create!(:role_id => 1, :tracker_id => 1, :old_status_id => 2, :new_status_id => 3)
+    WorkflowTransition.create!(:role_id => 2, :tracker_id => 1, :old_status_id => 3, :new_status_id => 5)
+    tracker = Tracker.find(1)
+
+    assert_equal [2, 3, 5], tracker.issue_status_ids.sort
+    assert_equal [2, 3], tracker.issue_status_ids(WorkflowRule.where(:role_id => 1)).sort
+  end
+
   def test_core_fields_should_be_enabled_by_default
     tracker = Tracker.new
     assert_equal Tracker::CORE_FIELDS, tracker.core_fields

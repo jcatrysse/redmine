@@ -1003,6 +1003,48 @@ class IssueTest < ActiveSupport::TestCase
     assert_equal 1, issue.status_id
   end
 
+  def test_applicable_workflow_rules_should_return_all_workflow_rules
+    assert_equal WorkflowRule.order(:id).ids, Issue.find(1).applicable_workflow_rules.order(:id).ids
+  end
+
+  def test_new_statuses_allowed_to_should_only_return_statuses_of_applicable_workflow_rules
+    WorkflowTransition.delete_all
+    WorkflowTransition.create!(:role_id => 1, :tracker_id => 1, :old_status_id => 1, :new_status_id => 2)
+    WorkflowTransition.create!(:role_id => 1, :tracker_id => 1, :old_status_id => 1, :new_status_id => 3)
+    issue = Issue.generate!(:project_id => 1, :tracker_id => 1, :status_id => 1)
+    user = User.find(2)
+    assert_equal [1, 2, 3], issue.new_statuses_allowed_to(user).map(&:id)
+
+    issue.stubs(:applicable_workflow_rules).returns(WorkflowRule.where.not(:new_status_id => 3))
+    assert_equal [1, 2], issue.new_statuses_allowed_to(user).map(&:id)
+  end
+
+  def test_new_statuses_allowed_to_should_not_be_widened_by_applicable_workflow_rules
+    WorkflowTransition.delete_all
+    WorkflowTransition.create!(:role_id => 1, :tracker_id => 1, :old_status_id => 1, :new_status_id => 2)
+    WorkflowTransition.create!(:role_id => 2, :tracker_id => 1, :old_status_id => 1, :new_status_id => 3)
+    WorkflowTransition.create!(:role_id => 1, :tracker_id => 2, :old_status_id => 1, :new_status_id => 4)
+    issue = Issue.generate!(:project_id => 1, :tracker_id => 1, :status_id => 1)
+    issue.stubs(:applicable_workflow_rules).returns(WorkflowRule.where(:role_id => [1, 2], :tracker_id => [1, 2]))
+    assert_equal [1, 2], issue.new_statuses_allowed_to(User.find(2)).map(&:id)
+  end
+
+  def test_new_statuses_allowed_to_should_use_applicable_workflow_rules_when_changing_tracker
+    WorkflowTransition.delete_all
+    WorkflowTransition.create!(:role_id => 1, :tracker_id => 2, :old_status_id => 3, :new_status_id => 4)
+    WorkflowTransition.create!(:role_id => 1, :tracker_id => 2, :old_status_id => 2, :new_status_id => 5)
+    Tracker.find(2).update!(:default_status_id => 2)
+    issue = Issue.generate!(:project_id => 1, :tracker_id => 1, :status_id => 3)
+    user = User.find(2)
+    issue.tracker_id = 2
+    assert_equal [3, 4], issue.new_statuses_allowed_to(user).map(&:id)
+
+    issue = Issue.find(issue.id)
+    issue.stubs(:applicable_workflow_rules).returns(WorkflowRule.where.not(:old_status_id => 3))
+    issue.tracker_id = 2
+    assert_equal [2, 5], issue.new_statuses_allowed_to(user).map(&:id)
+  end
+
   def test_safe_attributes_names_should_be_updated_when_changing_project
     issue = Issue.new
     with_current_user(User.find(2)) do
@@ -1395,6 +1437,34 @@ class IssueTest < ActiveSupport::TestCase
                               :role_id => 2, :field_name => 'due_date',
                               :rule => 'readonly')
     assert_equal %w(due_date), issue.read_only_attribute_names(user)
+  end
+
+  def test_workflow_rules_should_only_consider_applicable_workflow_rules
+    WorkflowPermission.delete_all
+    WorkflowPermission.create!(:old_status_id => 1, :tracker_id => 1, :role_id => 1,
+                               :field_name => 'due_date', :rule => 'required')
+    WorkflowPermission.create!(:old_status_id => 1, :tracker_id => 1, :role_id => 1,
+                               :field_name => 'start_date', :rule => 'readonly')
+    user = User.find(2)
+    issue = Issue.new(:project_id => 1, :tracker_id => 1, :status_id => 1)
+    assert_equal %w(due_date), issue.required_attribute_names(user)
+    assert_equal %w(start_date), issue.read_only_attribute_names(user)
+
+    issue.stubs(:applicable_workflow_rules).returns(WorkflowRule.where.not(:field_name => %w(due_date start_date)))
+    assert_equal [], issue.required_attribute_names(user)
+    assert_equal [], issue.read_only_attribute_names(user)
+  end
+
+  def test_workflow_rules_should_not_be_widened_by_applicable_workflow_rules
+    WorkflowPermission.delete_all
+    WorkflowPermission.create!(:old_status_id => 1, :tracker_id => 1, :role_id => 1,
+                               :field_name => 'due_date', :rule => 'required')
+    WorkflowPermission.create!(:old_status_id => 1, :tracker_id => 2, :role_id => 1,
+                               :field_name => 'start_date', :rule => 'readonly')
+    issue = Issue.new(:project_id => 1, :tracker_id => 1, :status_id => 1)
+    issue.stubs(:applicable_workflow_rules).returns(WorkflowRule.where(:tracker_id => [1, 2]))
+    assert_equal %w(due_date), issue.required_attribute_names(User.find(2))
+    assert_equal [], issue.read_only_attribute_names(User.find(2))
   end
 
   # A field that is not visible by role 2 and readonly by role 1 should be readonly for user with role 1 and 2
@@ -3656,6 +3726,17 @@ class IssueTest < ActiveSupport::TestCase
     assert_equal IssueStatus.find(3), issue.status
     issue.tracker = Tracker.find(2)
     assert_equal IssueStatus.find(3), issue.status
+  end
+
+  def test_changing_tracker_should_set_default_status_if_status_is_not_used_by_applicable_workflow_rules
+    WorkflowTransition.delete_all
+    WorkflowTransition.create! :role_id => 1, :tracker_id => 2, :old_status_id => 2, :new_status_id => 3
+    Tracker.find(2).update! :default_status_id => 2
+
+    issue = Issue.new(:tracker_id => 1, :status_id => 3)
+    issue.stubs(:applicable_workflow_rules).returns(WorkflowRule.where.not(:new_status_id => 3))
+    issue.tracker = Tracker.find(2)
+    assert_equal IssueStatus.find(2), issue.status
   end
 
   def test_previous_assignee_with_a_group

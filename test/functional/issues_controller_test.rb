@@ -6332,6 +6332,37 @@ class IssuesControllerTest < Redmine::ControllerTest
     assert_select 'span.icon-warning', 0
   end
 
+  def test_get_edit_should_only_propose_statuses_of_applicable_workflow_rules
+    WorkflowTransition.delete_all
+    WorkflowTransition.create!(:role_id => 1, :tracker_id => 1, :old_status_id => 1, :new_status_id => 2)
+    WorkflowTransition.create!(:role_id => 1, :tracker_id => 1, :old_status_id => 1, :new_status_id => 3)
+    Issue.any_instance.stubs(:applicable_workflow_rules).returns(WorkflowRule.where.not(:new_status_id => 3))
+    @request.session[:user_id] = 2
+    get(:edit, :params => {:id => 1})
+    assert_response :success
+    assert_select 'select[name=?]', 'issue[status_id]' do
+      assert_select 'option[value="1"]'
+      assert_select 'option[value="2"]'
+      assert_select 'option', 2
+    end
+  end
+
+  def test_get_edit_should_only_apply_field_rules_of_applicable_workflow_rules
+    WorkflowPermission.delete_all
+    WorkflowPermission.create!(:old_status_id => 1, :tracker_id => 1, :role_id => 1,
+                               :field_name => 'due_date', :rule => 'readonly')
+    WorkflowPermission.create!(:old_status_id => 1, :tracker_id => 1, :role_id => 1,
+                               :field_name => 'start_date', :rule => 'required')
+    Issue.any_instance.stubs(:applicable_workflow_rules).returns(WorkflowRule.where.not(:field_name => 'due_date'))
+    @request.session[:user_id] = 2
+    get(:edit, :params => {:id => 1})
+    assert_response :success
+    assert_select 'input[name=?]', 'issue[due_date]'
+    assert_select 'label[for=issue_start_date]' do
+      assert_select 'span[class=required]'
+    end
+  end
+
   def test_edit_should_hide_project_if_user_is_not_allowed_to_change_project
     WorkflowPermission.create!(:role_id => 1, :tracker_id => 1, :old_status_id => 1,
                                :field_name => 'project_id', :rule => 'readonly')
@@ -6869,6 +6900,28 @@ class IssuesControllerTest < Redmine::ControllerTest
     assert_mail_body_match "Status changed from New to Assigned", mail
     # subject should contain the new status
     assert mail.subject.include?("(#{IssueStatus.find(2).name})")
+  end
+
+  def test_put_update_should_ignore_status_not_allowed_by_applicable_workflow_rules
+    WorkflowTransition.delete_all
+    WorkflowTransition.create!(:role_id => 1, :tracker_id => 1, :old_status_id => 1, :new_status_id => 2)
+    WorkflowTransition.create!(:role_id => 1, :tracker_id => 1, :old_status_id => 1, :new_status_id => 3)
+    Issue.any_instance.stubs(:applicable_workflow_rules).returns(WorkflowRule.where.not(:new_status_id => 3))
+    @request.session[:user_id] = 2
+    put(:update, :params => {:id => 1, :issue => {:status_id => 3}})
+    assert_redirected_to :action => 'show', :id => '1'
+    assert_equal 1, Issue.find(1).status_id
+  end
+
+  def test_put_update_should_accept_field_that_is_readonly_only_outside_applicable_workflow_rules
+    WorkflowPermission.delete_all
+    WorkflowPermission.create!(:old_status_id => 1, :tracker_id => 1, :role_id => 1,
+                               :field_name => 'due_date', :rule => 'readonly')
+    Issue.any_instance.stubs(:applicable_workflow_rules).returns(WorkflowRule.where.not(:field_name => 'due_date'))
+    @request.session[:user_id] = 2
+    put(:update, :params => {:id => 1, :issue => {:due_date => '2026-12-31'}})
+    assert_redirected_to :action => 'show', :id => '1'
+    assert_equal Date.parse('2026-12-31'), Issue.find(1).due_date
   end
 
   def test_update_should_accept_time_entry_when_closing_issue

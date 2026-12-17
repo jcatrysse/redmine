@@ -61,12 +61,12 @@ class IssueStatus < ApplicationRecord
   end
   alias :find_new_statuses_allowed_to :new_statuses_allowed_to
 
-  def self.new_statuses_allowed(status, roles, tracker, author=false, assignee=false)
+  def self.new_statuses_allowed(status, roles, tracker, author=false, assignee=false, rules=WorkflowRule.all)
     if roles.present? && tracker
       status_id = status.try(:id) || 0
 
       scope = IssueStatus.
-        joins(:workflow_transitions_as_new_status).
+        joins(:workflow_transitions_as_new_status).merge(rules).
         where(:workflows => {:old_status_id => status_id, :role_id => roles.map(&:id), :tracker_id => tracker.id})
 
       unless author && assignee

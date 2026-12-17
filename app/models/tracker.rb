@@ -105,14 +105,17 @@ class Tracker < ApplicationRecord
     @issue_statuses ||= IssueStatus.where(:id => issue_status_ids).to_a.sort
   end
 
-  def issue_status_ids
+  # Returns the ids of the statuses used in the tracker's workflows,
+  # restricted to the given workflow rules if any
+  def issue_status_ids(rules=nil)
     if new_record?
       []
+    elsif rules
+      WorkflowTransition.merge(rules).where(:tracker_id => id).
+        where('old_status_id <> new_status_id').
+        distinct.pluck(:old_status_id, :new_status_id).flatten.uniq
     else
-      @issue_status_ids ||=
-        WorkflowTransition.where(:tracker_id => id).
-          where('old_status_id <> new_status_id').
-          distinct.pluck(:old_status_id, :new_status_id).flatten.uniq
+      @issue_status_ids ||= issue_status_ids(WorkflowRule.all)
     end
   end
 
